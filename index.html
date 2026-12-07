@@ -275,27 +275,44 @@ function speak(t){
 
 /* ---------- Konuşma tanıma ---------- */
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+function flushPending(){const p=(S.pending||'').trim();S.pending='';if(p){resetPartial();commit(p)}}
 function recStart(r){const tr=S.audio&&S.audio.stream.getAudioTracks()[0];try{if(tr&&S.trackOk!==false){r.start(tr);S.trackOk=true}else r.start()}catch(e){if(tr&&S.trackOk!==true){S.trackOk=false;try{r.start()}catch(e2){}}}}
 function build(){
-  const r=new SR();r.lang=S.src;r.interimResults=true;r.maxAlternatives=1;
+  const r=new SR();r.lang=S.src;if(S.local)try{r.processLocally=true}catch(e){}r.interimResults=true;r.maxAlternatives=1;
   r.continuous=!/iPhone|iPad|iPod/.test(navigator.userAgent);
-  r.onstart=()=>{S.running=true;if(S.want)msg('Dinleniyor — '+($('src').selectedOptions[0].textContent)+' → '+LANG_NAMES[S.tgt])};
+  r.onstart=()=>{S.running=true;S.pending='';if(S.want)msg('Dinleniyor — '+($('src').selectedOptions[0].textContent)+' → '+LANG_NAMES[S.tgt])};
   r.onresult=ev=>{
-    let interim='';
+    S.netErr=0;let interim='';
     for(let i=ev.resultIndex;i<ev.results.length;i++){
       const res=ev.results[i];
-      if(res.isFinal){resetPartial();commit(res[0].transcript)}else interim+=res[0].transcript;
+      if(res.isFinal){resetPartial();S.pending='';commit(res[0].transcript)}else interim+=res[0].transcript;
     }
-    if(interim)partial(interim);
+    if(interim){S.pending=interim;partial(interim)}
   };
   r.onerror=ev=>{
     const m={'not-allowed':'Mikrofon izni verilmedi. Adres çubuğundaki simgeden mikrofona izin verin.','service-not-allowed':'Tarayıcı konuşma tanıma servisine izin vermiyor.','network':'Konuşma tanıma için internet bağlantısı gerekli — yeniden deneniyor…','audio-capture':'Mikrofon bulunamadı veya başka bir uygulama kullanıyor.','language-not-supported':'Seçilen dil bu tarayıcıda desteklenmiyor.'};
     if(ev.error==='no-speech'||ev.error==='aborted')return;
+    if(ev.error==='network'){S.netErr=(S.netErr||0)+1;
+      if(!S.local&&!S.triedLocal){S.triedLocal=true;tryLocal();return}
+      if(S.netErr>=3){msg('Google konuşma servisine ulaşılamıyor. Google Chrome kullandığınızdan ve ağın/güvenlik duvarının www.google.com konuşma servisine izin verdiğinden emin olun.',true);stop();return}}
     msg(m[ev.error]||('Hata: '+ev.error),true);
     if(['not-allowed','service-not-allowed','audio-capture','language-not-supported'].includes(ev.error))stop();
   };
-  r.onend=()=>{S.running=false;if(S.want)setTimeout(()=>{if(S.want&&!S.running)recStart(S.rec)},200)};
+  r.onend=()=>{S.running=false;flushPending();if(S.want){recStart(S.rec);setTimeout(()=>{if(S.want&&!S.running)recStart(S.rec)},400)}};
   return r;
+}
+async function tryLocal(){
+  try{
+    if(!SR.available){throw 0}
+    const opt={langs:[S.src],processLocally:true};
+    let st=await SR.available(opt);
+    if(st==='downloadable'||st==='downloading'){msg('İnternetsiz tanıma için dil paketi indiriliyor (bir kez)…');const ok=await SR.install(opt);st=ok?'available':st}
+    if(st!=='available')throw 0;
+    S.local=true;msg('Cihaz üzerinde (internetsiz) tanımaya geçildi.');
+    if(S.want){flushPending();try{S.rec.onend=null;S.rec.abort()}catch(e){}S.running=false;S.rec=build();recStart(S.rec)}
+  }catch(e){
+    S.netErr=3;msg('Google konuşma servisine ulaşılamıyor ve bu Chrome sürümü internetsiz tanımayı desteklemiyor. Google Chrome kullandığınızdan ve ağın www.google.com konuşma servisine izin verdiğinden emin olun.',true);stop();
+  }
 }
 async function startMeter(){
   try{
@@ -320,7 +337,7 @@ async function start(){
   ui();
 }
 function stop(){
-  S.want=false;try{S.rec&&S.rec.stop()}catch(e){}
+  S.want=false;try{S.rec&&S.rec.stop()}catch(e){}setTimeout(flushPending,800);
   stopMeter();clearInterval(S.timerId);resetPartial();
   if(S.wake){S.wake.release().catch(()=>{});S.wake=null}
   msg(S.entries.length?S.entries.length+' cümle kaydedildi. Devam etmek için mikrofona basın.':'Durduruldu.');ui();
@@ -330,7 +347,7 @@ function ui(){
   $('mic').classList.toggle('on',S.want);$('mic').setAttribute('aria-label',S.want?'Dinlemeyi durdur':'Dinlemeyi başlat');
   $('badge').classList.toggle('on',S.want);$('badgeTxt').textContent=S.want?'Canlı':'Hazır';
 }
-function restartIfRunning(){if(S.want){try{S.rec.onend=null;S.rec.abort()}catch(e){}S.running=false;S.rec=build();recStart(S.rec)}}
+function restartIfRunning(){if(S.want){flushPending();try{S.rec.onend=null;S.rec.abort()}catch(e){}S.running=false;S.rec=build();recStart(S.rec)}}
 
 /* ---------- Dışa aktarma ---------- */
 function transcript(){
